@@ -53,6 +53,14 @@
 
 ### 💻 Installation
 
+#### 🍺 Homebrew (macOS arm64 & Linux)
+
+```bash
+brew install 2KAbhishek/tap/repowatch
+```
+
+#### 🛠️ From Source
+
 ```bash
 git clone https://github.com/2kabhishek/repowatch
 cd repowatch
