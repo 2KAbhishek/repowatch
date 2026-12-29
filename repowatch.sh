@@ -1164,23 +1164,24 @@ main() {
     local reload_cmd="reload"
 
     local use_col_delim=false
+    local initial_scan=""
     if [ "$has_fzf_077" = true ]; then
         header_mode="inline"
         header_lines=1
         reload_cmd="reload-sync"
+        initial_scan="$("$SCRIPT_PATH" --scan-state "$target_dir" "$recursive" "$state_dir" "$max_depth" "$header_mode")"
         use_col_delim=true
         if [[ "$target_dir" == *│* ]]; then
             use_col_delim=false
         else
-            local -a _check_dirs=()
-            local _d
-            find_repo_dirs "$target_dir" "$recursive" _check_dirs "$max_depth"
-            for _d in "${_check_dirs[@]}"; do
-                if [[ "$_d" == *│* ]]; then
+            local _row _rpath
+            while IFS= read -r _row; do
+                _rpath="${_row##*$'\t'}"
+                if [[ "$_rpath" == *│* ]]; then
                     use_col_delim=false
                     break
                 fi
-            done
+            done <<<"$initial_scan"
         fi
         if [ "$use_col_delim" = true ]; then
             path_field=6
@@ -1289,9 +1290,16 @@ main() {
         "--expect=enter,ctrl-t,ctrl-c,esc"
     )
 
+    local first_pass=true
     while true; do
         local selected
-        selected="$("$SCRIPT_PATH" --scan-state "$target_dir" "$recursive" "$state_dir" "$max_depth" "$header_mode" | fzf "${fzf_args[@]}" || true)"
+        if [ "$first_pass" = true ] && [ "$has_fzf_077" = true ]; then
+            first_pass=false
+            selected="$(printf '%s\n' "$initial_scan" | fzf "${fzf_args[@]}" || true)"
+        else
+            first_pass=false
+            selected="$("$SCRIPT_PATH" --scan-state "$target_dir" "$recursive" "$state_dir" "$max_depth" "$header_mode" | fzf "${fzf_args[@]}" || true)"
+        fi
 
         local key
         key="$(echo "$selected" | head -n1)"
