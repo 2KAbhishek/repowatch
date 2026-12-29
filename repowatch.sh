@@ -2,7 +2,7 @@
 
 set -e
 
-VERSION="0.1.0"
+VERSION="1.0.0"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 
 # Color definitions (ANSI-C quoted for true terminal escape evaluation)
@@ -34,6 +34,8 @@ CONFIG_VIEW_TOOL="lazygit"
 CONFIG_EDIT_TOOL="${EDITOR:-nvim}"
 CONFIG_SESSION_TOOL="tea"
 CONFIG_PREVIEW_PERCENT=50
+CONFIG_PREVIEW2_PERCENT=45
+CONFIG_REFRESH_INTERVAL=30
 
 CONFIG_ICON_CLEAN=""
 CONFIG_ICON_DIRTY=""
@@ -48,6 +50,48 @@ CONFIG_ICON_REFRESH="󰑓"
 CONFIG_ICON_SYNC=""
 CONFIG_ICON_UPSTREAM=""
 
+FZF_VER_MAJOR=0
+FZF_VER_MINOR=0
+FZF_VER_PATCH=0
+
+detect_fzf_version() {
+    local raw ver
+    raw="$(fzf --version 2>/dev/null || echo "0.0.0")"
+    ver="${raw%% *}"
+    IFS='.' read -r FZF_VER_MAJOR FZF_VER_MINOR FZF_VER_PATCH <<<"$ver"
+    [[ "$FZF_VER_MAJOR" =~ ^[0-9]+$ ]] || FZF_VER_MAJOR=0
+    [[ "$FZF_VER_MINOR" =~ ^[0-9]+$ ]] || FZF_VER_MINOR=0
+    [[ "$FZF_VER_PATCH" =~ ^[0-9]+$ ]] || FZF_VER_PATCH=0
+}
+
+fzf_at_least() {
+    local req_maj req_min req_pat
+    IFS='.' read -r req_maj req_min req_pat <<<"$1"
+    req_maj="${req_maj:-0}"
+    req_min="${req_min:-0}"
+    req_pat="${req_pat:-0}"
+
+    if ((FZF_VER_MAJOR != req_maj)); then
+        ((FZF_VER_MAJOR > req_maj))
+        return
+    fi
+    if ((FZF_VER_MINOR != req_min)); then
+        ((FZF_VER_MINOR > req_min))
+        return
+    fi
+    ((FZF_VER_PATCH >= req_pat))
+}
+
+fzf_has_custom_colors() {
+    if [[ "${FZF_DEFAULT_OPTS:-}" == *"--color"* ]]; then
+        return 0
+    fi
+    if [ -n "${FZF_DEFAULT_OPTS_FILE:-}" ] && [ -r "$FZF_DEFAULT_OPTS_FILE" ] && grep -q -- '--color' "$FZF_DEFAULT_OPTS_FILE" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
 load_config() {
     local config_file="${REPOWATCH_CONFIG:-$DEFAULT_CONFIG_PATH}"
     [ ! -f "$config_file" ] && config_file="$HOME/.repowatchrc"
@@ -60,23 +104,25 @@ load_config() {
         val="$(echo "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\''\(]//' -e 's/["'\''\)]$//')"
 
         case "$key" in
-        repo_width)      CONFIG_REPO_WIDTH="$val" ;;
-        status_width)    CONFIG_STATUS_WIDTH="$val" ;;
-        branch_width)    CONFIG_BRANCH_WIDTH="$val" ;;
-        date_width)      CONFIG_DATE_WIDTH="$val" ;;
-        commit_width)    CONFIG_COMMIT_WIDTH="$val" ;;
-        max_depth)       CONFIG_MAX_DEPTH="$val" ;;
-        parallel_jobs)   CONFIG_PARALLEL_JOBS="$val" ;;
-        dirty_only)      CONFIG_DIRTY_ONLY="$val" ;;
-        recursive)       CONFIG_RECURSIVE="$val" ;;
-        view_tool)       CONFIG_VIEW_TOOL="$val" ;;
-        edit_tool)       CONFIG_EDIT_TOOL="$val" ;;
-        editor)          CONFIG_EDIT_TOOL="$val" ;;
-        session_tool)    CONFIG_SESSION_TOOL="$val" ;;
-        preview_percent) CONFIG_PREVIEW_PERCENT="$val" ;;
-        icon_clean)      CONFIG_ICON_CLEAN="$val" ;;
-        icon_dirty)      CONFIG_ICON_DIRTY="$val" ;;
-        icon_ahead)      CONFIG_ICON_AHEAD="$val" ;;
+        repo_width)       CONFIG_REPO_WIDTH="$val" ;;
+        status_width)     CONFIG_STATUS_WIDTH="$val" ;;
+        branch_width)     CONFIG_BRANCH_WIDTH="$val" ;;
+        date_width)       CONFIG_DATE_WIDTH="$val" ;;
+        commit_width)     CONFIG_COMMIT_WIDTH="$val" ;;
+        max_depth)        CONFIG_MAX_DEPTH="$val" ;;
+        parallel_jobs)    CONFIG_PARALLEL_JOBS="$val" ;;
+        dirty_only)       CONFIG_DIRTY_ONLY="$val" ;;
+        recursive)        CONFIG_RECURSIVE="$val" ;;
+        view_tool)        CONFIG_VIEW_TOOL="$val" ;;
+        edit_tool)        CONFIG_EDIT_TOOL="$val" ;;
+        editor)           CONFIG_EDIT_TOOL="$val" ;;
+        session_tool)     CONFIG_SESSION_TOOL="$val" ;;
+        preview_percent)  CONFIG_PREVIEW_PERCENT="$val" ;;
+        preview2_percent) CONFIG_PREVIEW2_PERCENT="$val" ;;
+        refresh_interval) CONFIG_REFRESH_INTERVAL="$val" ;;
+        icon_clean)       CONFIG_ICON_CLEAN="$val" ;;
+        icon_dirty)       CONFIG_ICON_DIRTY="$val" ;;
+        icon_ahead)       CONFIG_ICON_AHEAD="$val" ;;
         icon_behind)     CONFIG_ICON_BEHIND="$val" ;;
         icon_view)       CONFIG_ICON_VIEW="$val" ;;
         icon_session)    CONFIG_ICON_SESSION="$val" ;;
@@ -146,6 +192,11 @@ Keybindings (in interactive mode):
   <Ctrl-R>                Refresh repository statuses (local scan)
   <Ctrl-S>                Sync (pull & push) all repositories
   <Ctrl-U>                Fetch upstream for all repositories
+  <Ctrl-V>                Toggle secondary diff preview (fzf 0.77+)
+  <Ctrl-F>                Toggle diff stats / full diff in preview2 (fzf 0.77+)
+  <Ctrl-X>                Temporarily hide repository from list (fzf 0.77+)
+  <Ctrl-Z>                Restore hidden repositories (fzf 0.77+)
+  <Click Header>          Scope search to clicked column (fzf 0.52+)
   <Esc> / <Ctrl-C>        Exit repowatch
 EOF
 }
@@ -265,7 +316,8 @@ get_repo_summary() {
         local status_col="${GREEN}${CONFIG_ICON_CLEAN}${NC} ${DIM}-${empty_spaces}${NC}"
 
         local repo_pad branch_pad date_pad commit_pad
-        printf -v repo_pad "%-${CONFIG_REPO_WIDTH}.${CONFIG_REPO_WIDTH}s" "$repo_name"
+        local repo_display="${repo_name//│/|}"
+        printf -v repo_pad "%-${CONFIG_REPO_WIDTH}.${CONFIG_REPO_WIDTH}s" "$repo_display"
         local repo_col="${BOLD}${repo_pad}${NC}"
         printf -v branch_pad "%-${CONFIG_BRANCH_WIDTH}.${CONFIG_BRANCH_WIDTH}s" "(empty)"
         local branch_col="${DIM}${branch_pad}${NC}"
@@ -381,13 +433,15 @@ get_repo_summary() {
     local status_col="${badge}${c_parts}${chg_spaces}"
 
     # 2. Repo name column
+    local repo_display="${repo_name//│/|}"
     local repo_pad
-    printf -v repo_pad "%-${CONFIG_REPO_WIDTH}.${CONFIG_REPO_WIDTH}s" "$repo_name"
+    printf -v repo_pad "%-${CONFIG_REPO_WIDTH}.${CONFIG_REPO_WIDTH}s" "$repo_display"
     local repo_col="${BOLD}${repo_pad}${NC}"
 
     # 3. Branch column
+    local branch_display="${branch//│/|}"
     local branch_pad
-    printf -v branch_pad "%-${CONFIG_BRANCH_WIDTH}.${CONFIG_BRANCH_WIDTH}s" "$branch"
+    printf -v branch_pad "%-${CONFIG_BRANCH_WIDTH}.${CONFIG_BRANCH_WIDTH}s" "$branch_display"
     local branch_col="${CYAN}${branch_pad}${NC}"
     [[ "$branch" == "(detached)" || "$branch" == "HEAD" ]] && branch_col="${YELLOW}${branch_pad}${NC}"
 
@@ -405,7 +459,8 @@ get_repo_summary() {
     printf -v date_pad "%-${CONFIG_DATE_WIDTH}.${CONFIG_DATE_WIDTH}s" "$date_clean"
     local date_col="${DIM}${date_pad}${NC}"
 
-    printf -v commit_pad "%-${CONFIG_COMMIT_WIDTH}.${CONFIG_COMMIT_WIDTH}s" "$commit_subj"
+    local commit_display="${commit_subj//│/|}"
+    printf -v commit_pad "%-${CONFIG_COMMIT_WIDTH}.${CONFIG_COMMIT_WIDTH}s" "$commit_display"
     local commit_col="${commit_pad}"
 
     # Aligned output with vertical column separators
@@ -461,9 +516,8 @@ scan_repos() {
     local recursive="$2"
     local dirty_filter="${3:-false}"
     local max_depth="${4:-$CONFIG_MAX_DEPTH}"
+    local header_mode="${5:-full}"
     local repo_dirs=()
-
-    local keybindings="${DIM}󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM} ${NC}"
 
     local h_repo h_status h_branch h_date h_commit
     printf -v h_repo "%-*s" "$CONFIG_REPO_WIDTH" "Repository"
@@ -473,26 +527,42 @@ scan_repos() {
     printf -v h_commit "%-*s" "$CONFIG_COMMIT_WIDTH" "Last Commit"
     local header="${BOLD}${h_repo}${NC} ${SEP} ${BOLD}${h_status}${NC} ${SEP} ${BOLD}${h_branch}${NC} ${SEP} ${BOLD}${h_date}${NC} ${SEP} ${BOLD}${h_commit}${NC}"
 
-    local d_repo d_status d_branch d_date d_commit
-    printf -v d_repo "%*s" $((CONFIG_REPO_WIDTH + 1)) ""
-    printf -v d_status "%*s" $((CONFIG_STATUS_WIDTH + 2)) ""
-    printf -v d_branch "%*s" $((CONFIG_BRANCH_WIDTH + 2)) ""
-    printf -v d_date "%*s" $((CONFIG_DATE_WIDTH + 2)) ""
-    printf -v d_commit "%*s" "$CONFIG_COMMIT_WIDTH" ""
-    local CROSS="${DIM}┼${NC}"
-    local divider="${DIM}${d_repo// /─}${NC}${CROSS}${DIM}${d_status// /─}${NC}${CROSS}${DIM}${d_branch// /─}${NC}${CROSS}${DIM}${d_date// /─}${NC}${CROSS}${DIM}${d_commit// /─}${NC}"
+    case "$header_mode" in
+    inline)
+        # Single pinned column header for fzf 0.63+ (--header-lines=1 + --footer)
+        echo -e "${header}\t"
+        ;;
+    compact)
+        # Keybindings + column header for fzf 0.59-0.62 (--header-lines=2)
+        local keybindings="${DIM}󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM} ${NC}"
+        echo -e "${keybindings}\t"
+        echo -e "${header}\t"
+        ;;
+    *)
+        # Full 3-line header for older fzf and external callers (e.g. tmux-tea)
+        local keybindings="${DIM}󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM} ${NC}"
 
-    # Output pinned header lines for fzf --header-lines=3
-    echo -e "${keybindings}\t"
-    echo -e "${header}\t"
-    echo -e "${divider}\t"
+        local d_repo d_status d_branch d_date d_commit
+        printf -v d_repo "%*s" $((CONFIG_REPO_WIDTH + 1)) ""
+        printf -v d_status "%*s" $((CONFIG_STATUS_WIDTH + 2)) ""
+        printf -v d_branch "%*s" $((CONFIG_BRANCH_WIDTH + 2)) ""
+        printf -v d_date "%*s" $((CONFIG_DATE_WIDTH + 2)) ""
+        printf -v d_commit "%*s" "$CONFIG_COMMIT_WIDTH" ""
+        local CROSS="${DIM}┼${NC}"
+        local divider="${DIM}${d_repo// /─}${NC}${CROSS}${DIM}${d_status// /─}${NC}${CROSS}${DIM}${d_branch// /─}${NC}${CROSS}${DIM}${d_date// /─}${NC}${CROSS}${DIM}${d_commit// /─}${NC}"
+
+        echo -e "${keybindings}\t"
+        echo -e "${header}\t"
+        echo -e "${divider}\t"
+        ;;
+    esac
 
     find_repo_dirs "$target_dir" "$recursive" repo_dirs "$max_depth"
 
     if [ ${#repo_dirs[@]} -eq 0 ]; then
         local empty_pad
         printf -v empty_pad "%-*s" "$CONFIG_REPO_WIDTH" "No git repositories found"
-        echo -e "${DIM}${empty_pad}${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}No Git repos found in $target_dir${NC}\t"
+        echo -e "${DIM}${empty_pad}${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}-${NC} ${SEP} ${DIM}No Git repos found in ${target_dir//│/|}${NC}\t"
         return 0
     fi
 
@@ -501,7 +571,19 @@ scan_repos() {
     export CONFIG_REPO_WIDTH CONFIG_STATUS_WIDTH CONFIG_BRANCH_WIDTH CONFIG_DATE_WIDTH CONFIG_COMMIT_WIDTH
     export CONFIG_ICON_CLEAN CONFIG_ICON_DIRTY CONFIG_ICON_AHEAD CONFIG_ICON_BEHIND CONFIG_ICON_SESSION
 
-    printf "%s\0" "${repo_dirs[@]}" | xargs -0 -P "$CONFIG_PARALLEL_JOBS" -I {} bash -c 'get_repo_summary "$@"' _ {} "$dirty_filter" | sort -k1,1n -k2,2nr | cut -f3-
+    local rows
+    rows="$(printf "%s\0" "${repo_dirs[@]}" | xargs -0 -P "$CONFIG_PARALLEL_JOBS" -I {} bash -c 'get_repo_summary "$@"' _ {} "$dirty_filter" | sort -k1,1n -k2,2nr | cut -f3-)"
+
+    if [ -z "$rows" ] && [ "$dirty_filter" = "true" ]; then
+        local clean_pad
+        printf -v clean_pad "%-*s" "$CONFIG_REPO_WIDTH" "All repositories clean"
+        echo -e "${GREEN}${CONFIG_ICON_CLEAN}${NC} ${DIM}${clean_pad:2}${NC} ${SEP} ${GREEN}clean${NC}      ${SEP} ${DIM}-${NC}          ${SEP} ${DIM}-${NC}       ${SEP} ${DIM}Press Ctrl-D to show all repos${NC}\t"
+        return 0
+    fi
+
+    if [ -n "$rows" ]; then
+        printf '%s\n' "$rows"
+    fi
 }
 
 # Fetch upstream tracking branches across all repositories, then scan
@@ -510,6 +592,7 @@ fetch_repos() {
     local recursive="$2"
     local dirty_filter="${3:-false}"
     local max_depth="${4:-$CONFIG_MAX_DEPTH}"
+    local header_mode="${5:-full}"
     local repo_dirs=()
 
     find_repo_dirs "$target_dir" "$recursive" repo_dirs "$max_depth"
@@ -518,7 +601,7 @@ fetch_repos() {
         printf "%s\0" "${repo_dirs[@]}" | xargs -0 -P "$CONFIG_PARALLEL_JOBS" -I {} git -C "{}" fetch --prune -q 2>/dev/null || true
     fi
 
-    scan_repos "$target_dir" "$recursive" "$dirty_filter" "$max_depth"
+    scan_repos "$target_dir" "$recursive" "$dirty_filter" "$max_depth" "$header_mode"
 }
 
 # Helper to sync (pull & push) a single repository
@@ -571,6 +654,7 @@ sync_repos() {
     local recursive="$2"
     local dirty_filter="${3:-false}"
     local max_depth="${4:-$CONFIG_MAX_DEPTH}"
+    local header_mode="${5:-full}"
     local repo_dirs=()
 
     find_repo_dirs "$target_dir" "$recursive" repo_dirs "$max_depth"
@@ -580,13 +664,100 @@ sync_repos() {
         printf "%s\0" "${repo_dirs[@]}" | xargs -0 -P "$CONFIG_PARALLEL_JOBS" -I {} bash -c 'sync_single_repo "$@"' _ {} 2>/dev/null || true
     fi
 
-    scan_repos "$target_dir" "$recursive" "$dirty_filter" "$max_depth"
+    scan_repos "$target_dir" "$recursive" "$dirty_filter" "$max_depth" "$header_mode"
 }
 
-# Preview command for fzf
-preview_repo() {
+read_dirty_state() {
+    local state_dir="$1"
+    if [ -n "$state_dir" ] && [ -f "$state_dir/dirty" ]; then
+        cat "$state_dir/dirty"
+    else
+        echo "false"
+    fi
+}
+
+read_diff_mode() {
+    local state_dir="$1"
+    if [ -n "$state_dir" ] && [ -f "$state_dir/diff_mode" ]; then
+        cat "$state_dir/diff_mode"
+    else
+        echo "stat"
+    fi
+}
+
+format_list_label() {
+    local base_name="$1"
+    local state_dir="$2"
+    local dirty scope_raw scope_name=""
+    dirty="$(read_dirty_state "$state_dir")"
+    scope_raw="${FZF_NTH:-}"
+
+    case "$scope_raw" in
+    1) scope_name="repo" ;;
+    2) scope_name="status" ;;
+    3) scope_name="branch" ;;
+    4) scope_name="updated" ;;
+    5) scope_name="commit" ;;
+    esac
+
+    local label="  ${base_name}"
+    [ "$dirty" = "true" ] && label="${label} · ${CONFIG_ICON_DIRTY} dirty"
+    [ -n "$scope_name" ] && label="${label} · ${scope_name}"
+    echo "${label} "
+}
+
+format_preview_label() {
+    local which="$1"
+    local repo_dir="$2"
+    local state_dir="$3"
+
+    if [ "$which" = "diff" ]; then
+        local mode="stat"
+        [ -n "$state_dir" ] && mode="$(read_diff_mode "$state_dir")"
+        if [ "$mode" = "full" ]; then
+            echo " ${CONFIG_ICON_DIRTY} Full Diff "
+        else
+            echo " ${CONFIG_ICON_DIRTY} Changes "
+        fi
+        return 0
+    fi
+
+    if [ -n "$repo_dir" ]; then
+        echo " 󰊢 $(basename "$repo_dir") · Status "
+    else
+        echo " 󰊢 Status "
+    fi
+}
+
+resolve_header_nth() {
+    local word="${FZF_CLICK_HEADER_WORD:-}"
+    local current="${FZF_NTH:-}"
+    local target=""
+
+    case "${word,,}" in
+    repository | repo) target="1" ;;
+    status)            target="2" ;;
+    branch)            target="3" ;;
+    updated | date)    target="4" ;;
+    last | commit)     target="5" ;;
+    *)
+        case "${FZF_CLICK_HEADER_NTH:-}" in
+        1 | 2 | 3 | 4 | 5) target="$FZF_CLICK_HEADER_NTH" ;;
+        esac
+        ;;
+    esac
+
+    if [ -z "$target" ] || [ "$current" = "$target" ]; then
+        echo "1..5"
+    else
+        echo "$target"
+    fi
+}
+
+# Preview helper: repo header, status, unpushed commits, and recent commits
+preview_repo_status() {
     local repo_dir="$1"
-    [ -z "$repo_dir" ] && exit 0
+    [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ] && exit 0
 
     local width="${FZF_PREVIEW_COLUMNS:-80}"
     local rule
@@ -620,6 +791,94 @@ preview_repo() {
     echo -e "${BOLD}${PURPLE}󰜘 Recent Commits:${NC}"
     git -c color.ui=always --no-optional-locks -C "$repo_dir" log -n 5 --graph --pretty=format:'%C(yellow)%h%Creset %C(cyan)%cr%Creset %s %C(green)(%an)%Creset' 2>&1 || true
     echo
+}
+
+# Preview helper: staged/unstaged diff stats (used in --preview2 by default)
+preview_repo_diff() {
+    local repo_dir="$1"
+    [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ] && exit 0
+
+    local width="${FZF_PREVIEW2_COLUMNS:-${FZF_PREVIEW_COLUMNS:-80}}"
+    local stat_width=$((width > 10 ? width - 4 : 50))
+
+    local diff_stat
+    diff_stat="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --stat="$stat_width" 2>&1 || true)"
+    local cached_stat
+    cached_stat="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --stat="$stat_width" 2>&1 || true)"
+    local untracked
+    untracked="$(git -c gc.auto=0 --no-optional-locks -C "$repo_dir" ls-files --others --exclude-standard 2>/dev/null || true)"
+
+    if [ -z "$diff_stat" ] && [ -z "$cached_stat" ] && [ -z "$untracked" ]; then
+        echo -e "${GREEN}${CONFIG_ICON_CLEAN} Clean working tree${NC}"
+        echo -e "${DIM}Press Ctrl-F to toggle full diff view${NC}"
+        return 0
+    fi
+
+    [ -n "$cached_stat" ] && echo -e "${GREEN} Staged:${NC}\n$cached_stat"
+    [ -n "$cached_stat" ] && [ -n "$diff_stat" ] && echo
+    [ -n "$diff_stat" ] && echo -e "${YELLOW} Unstaged:${NC}\n$diff_stat"
+
+    if [ -n "$untracked" ]; then
+        { [ -n "$cached_stat" ] || [ -n "$diff_stat" ]; } && echo
+        local ucount
+        ucount="$(printf '%s\n' "$untracked" | wc -l | tr -d ' ')"
+        echo -e "${BLUE}? Untracked (${ucount}):${NC}"
+        printf '%s\n' "$untracked" | head -n 10
+        if ((ucount > 10)); then
+            echo -e "${DIM}... and $((ucount - 10)) more${NC}"
+        fi
+    fi
+}
+
+# Preview helper: full diff (uses delta if available, otherwise git diff --color=always)
+preview_repo_diff_full() {
+    local repo_dir="$1"
+    [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ] && exit 0
+
+    local width="${FZF_PREVIEW2_COLUMNS:-${FZF_PREVIEW_COLUMNS:-80}}"
+    local staged_diff unstaged_diff
+    staged_diff="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --color=always 2>&1 || true)"
+    unstaged_diff="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --color=always 2>&1 || true)"
+
+    if [ -z "$staged_diff" ] && [ -z "$unstaged_diff" ]; then
+        preview_repo_diff "$repo_dir"
+        return 0
+    fi
+
+    local use_delta=false
+    command -v delta &>/dev/null && use_delta=true
+
+    if [ -n "$staged_diff" ]; then
+        echo -e "${GREEN} Staged Diff:${NC}"
+        if [ "$use_delta" = true ]; then
+            printf '%s\n' "$staged_diff" | delta --paging=never --width="$width" 2>/dev/null || printf '%s\n' "$staged_diff"
+        else
+            printf '%s\n' "$staged_diff"
+        fi
+    fi
+
+    if [ -n "$unstaged_diff" ]; then
+        [ -n "$staged_diff" ] && echo
+        echo -e "${YELLOW} Unstaged Diff:${NC}"
+        if [ "$use_delta" = true ]; then
+            printf '%s\n' "$unstaged_diff" | delta --paging=never --width="$width" 2>/dev/null || printf '%s\n' "$unstaged_diff"
+        else
+            printf '%s\n' "$unstaged_diff"
+        fi
+    fi
+}
+
+# Combined preview command for fzf < 0.77 and external callers (e.g. tmux-tea)
+preview_repo() {
+    local repo_dir="$1"
+    [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ] && exit 0
+
+    local width="${FZF_PREVIEW_COLUMNS:-80}"
+    local rule
+    printf -v rule '%*s' "$width" ''
+    rule="${rule// /─}"
+
+    preview_repo_status "$repo_dir"
 
     local stat_width=$((width > 10 ? width - 4 : 50))
     local diff_stat
@@ -663,7 +922,6 @@ open_in_browser() {
 
 main() {
     load_config
-    check_dependencies
 
     local target_dir=""
     local dirty_only="${CONFIG_DIRTY_ONLY:-false}"
@@ -722,16 +980,111 @@ main() {
             preview_repo "$2"
             exit 0
             ;;
+        --preview-status)
+            preview_repo_status "$2"
+            exit 0
+            ;;
+        --preview-diff)
+            preview_repo_diff "$2"
+            exit 0
+            ;;
+        --preview-diff-full)
+            preview_repo_diff_full "$2"
+            exit 0
+            ;;
         --scan-helper)
-            scan_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}"
+            scan_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
             exit 0
             ;;
         --fetch-helper)
-            fetch_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}"
+            fetch_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
             exit 0
             ;;
         --sync-helper)
-            sync_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}"
+            sync_repos "$2" "${3:-false}" "${4:-false}" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
+            exit 0
+            ;;
+        --scan-state)
+            scan_repos "$2" "${3:-false}" "$(read_dirty_state "$4")" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
+            exit 0
+            ;;
+        --fetch-state)
+            fetch_repos "$2" "${3:-false}" "$(read_dirty_state "$4")" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
+            exit 0
+            ;;
+        --sync-state)
+            sync_repos "$2" "${3:-false}" "$(read_dirty_state "$4")" "${5:-$CONFIG_MAX_DEPTH}" "${6:-full}"
+            exit 0
+            ;;
+        --toggle-dirty-helper)
+            if [ -n "$2" ]; then
+                if [ "$(read_dirty_state "$2")" = "true" ]; then
+                    echo "false" >"$2/dirty"
+                else
+                    echo "true" >"$2/dirty"
+                fi
+            fi
+            exit 0
+            ;;
+        --toggle-diff-helper)
+            local _sd="$2"
+            local _pf="${3:-6}"
+            local _qscript
+            printf -v _qscript '%q' "$SCRIPT_PATH"
+            if [ "$(read_diff_mode "$_sd")" = "full" ]; then
+                echo "stat" >"$_sd/diff_mode"
+                printf 'change-preview2(%s --preview-diff {%s})+change-preview2-label( %s Changes )\n' "$_qscript" "$_pf" "$CONFIG_ICON_DIRTY"
+            else
+                echo "full" >"$_sd/diff_mode"
+                printf 'change-preview2(%s --preview-diff-full {%s})+change-preview2-label( %s Full Diff )\n' "$_qscript" "$_pf" "$CONFIG_ICON_DIRTY"
+            fi
+            exit 0
+            ;;
+        --auto-refresh-helper)
+            local _idle="${FZF_IDLE_TIME:-0}"
+            _idle="${_idle%.*}"
+            if [[ "$_idle" =~ ^[0-9]+$ ]] && ((_idle >= 10)); then
+                local _qs _qd _qr _qsd _qm _qh
+                printf -v _qs '%q' "$SCRIPT_PATH"
+                printf -v _qd '%q' "$2"
+                printf -v _qr '%q' "${3:-false}"
+                printf -v _qsd '%q' "$4"
+                printf -v _qm '%q' "${5:-$CONFIG_MAX_DEPTH}"
+                printf -v _qh '%q' "${6:-full}"
+                printf 'reload(%s --scan-state %s %s %s %s %s)\n' "$_qs" "$_qd" "$_qr" "$_qsd" "$_qm" "$_qh"
+            fi
+            exit 0
+            ;;
+        --list-label-helper)
+            format_list_label "$2" "$3"
+            exit 0
+            ;;
+        --preview-label-helper)
+            format_preview_label "$2" "${3:-}" "${4:-}"
+            exit 0
+            ;;
+        --info-helper)
+            local _dirty _scope="" _info
+            _dirty="$(read_dirty_state "$2")"
+            local _ri="${3:-0}"
+            case "${FZF_NTH:-}" in
+            1) _scope="repo" ;;
+            2) _scope="status" ;;
+            3) _scope="branch" ;;
+            4) _scope="updated" ;;
+            5) _scope="commit" ;;
+            esac
+            _info="${FZF_MATCH_COUNT:-0}/${FZF_TOTAL_COUNT:-0} repos"
+            [ "$_dirty" = "true" ] && _info="${_info} · dirty"
+            [ -n "$_scope" ] && _info="${_info} · ${_scope}"
+            if [[ "$_ri" =~ ^[0-9]+$ ]] && ((_ri > 0)); then
+                _info="${_info} · auto ${_ri}s"
+            fi
+            echo "$_info"
+            exit 0
+            ;;
+        --header-nth-helper)
+            resolve_header_nth
             exit 0
             ;;
         --browser-helper)
@@ -751,6 +1104,8 @@ main() {
             ;;
         esac
     done
+
+    check_dependencies
 
     target_dir="${target_dir:-$PWD}"
     target_dir="$(readlink -f "$target_dir")"
@@ -773,42 +1128,206 @@ main() {
     fi
 
     # 2. Multi-Repo Mode: Interactive Dashboard
-    local initial_query=""
-    [ "$dirty_only" = true ] && initial_query="${CONFIG_ICON_DIRTY} "
+    detect_fzf_version
 
     local editor_cmd="${CONFIG_EDIT_TOOL:-${EDITOR:-nvim}}"
     command -v "$editor_cmd" &>/dev/null || editor_cmd="vim"
     command -v "$editor_cmd" &>/dev/null || editor_cmd="nano"
 
+    local state_dir
+    state_dir="$(mktemp -d "${TMPDIR:-/tmp}/repowatch.XXXXXX")"
+    local q_state
+    printf -v q_state '%q' "$state_dir"
+    # shellcheck disable=SC2064
+    trap "rm -rf $q_state" EXIT INT TERM HUP
+    printf '%s\n' "$dirty_only" >"$state_dir/dirty"
+    echo "stat" >"$state_dir/diff_mode"
+
     # Disable terminal flow control so Ctrl-S can be captured cleanly
     stty -ixon 2>/dev/null || true
 
-    local reload_scan="$SCRIPT_PATH --scan-helper '$target_dir' $recursive false $max_depth"
-    local reload_sync="$SCRIPT_PATH --sync-helper '$target_dir' $recursive false $max_depth"
-    local reload_fetch="$SCRIPT_PATH --fetch-helper '$target_dir' $recursive false $max_depth"
+    local base_name
+    base_name="$(basename "$target_dir")"
+
+    local q_script q_target q_base q_editor
+    printf -v q_script '%q' "$SCRIPT_PATH"
+    printf -v q_target '%q' "$target_dir"
+    printf -v q_base '%q' "$base_name"
+    printf -v q_editor '%q' "$editor_cmd"
+
+    local header_mode="full"
+    local header_lines=3
+    if fzf_at_least 0.63.0; then
+        header_mode="inline"
+        header_lines=1
+    elif fzf_at_least 0.59.0; then
+        header_mode="compact"
+        header_lines=2
+    fi
+
+    local path_field=2
+    local delim=$'\t'
+    local with_nth="1"
+    if fzf_at_least 0.52.0; then
+        path_field=6
+        delim=$'│|\t'
+        with_nth="1..5"
+    fi
+
+    local reload_cmd="reload"
+    fzf_at_least 0.36.0 && reload_cmd="reload-sync"
+
+    local reload_scan="$q_script --scan-state $q_target $recursive $q_state $max_depth $header_mode"
+    local reload_sync="$q_script --sync-state $q_target $recursive $q_state $max_depth $header_mode"
+    local reload_fetch="$q_script --fetch-state $q_target $recursive $q_state $max_depth $header_mode"
+
+    local preview_pct="${CONFIG_PREVIEW_PERCENT:-50}"
+    [[ "$preview_pct" =~ ^[0-9]+$ ]] || preview_pct=50
+    local preview2_pct="${CONFIG_PREVIEW2_PERCENT:-45}"
+    [[ "$preview2_pct" =~ ^[0-9]+$ ]] || preview2_pct=45
+    local refresh_interval="${CONFIG_REFRESH_INTERVAL:-30}"
+    [[ "$refresh_interval" =~ ^[0-9]+$ ]] || refresh_interval=30
+
+    # fzf's <N(...) threshold is evaluated against preview pane width; flip at ~90 terminal cols
+    local flip_threshold=$((preview_pct * 90 / 100))
+    ((flip_threshold < 30)) && flip_threshold=30
+
+    local -a fzf_args=(
+        --ansi
+        --no-multi
+        --no-hscroll
+        --pointer=" "
+        "--delimiter=${delim}"
+        "--with-nth=${with_nth}"
+        "--header-lines=${header_lines}"
+        "--prompt=󰊢 repowatch [${base_name}] ❯ "
+    )
+
+    if ! fzf_has_custom_colors; then
+        if fzf_at_least 0.52.0; then
+            fzf_args+=(--color=hl:reverse,hl+:bold:reverse,selected-hl:reverse)
+        else
+            fzf_args+=(--color=hl:reverse,hl+:bold:reverse)
+        fi
+    fi
+
+    if fzf_at_least 0.51.0; then
+        fzf_args+=(--highlight-line)
+    fi
+
+    if fzf_at_least 0.54.0; then
+        local info_refresh=0
+        fzf_at_least 0.73.0 && info_refresh="$refresh_interval"
+        fzf_args+=("--info-command=$q_script --info-helper $q_state $info_refresh")
+    fi
+
+    if fzf_at_least 0.59.0; then
+        local header_border_style="line"
+        fzf_at_least 0.72.0 && header_border_style="inline"
+        fzf_args+=(
+            "--header-lines-border=${header_border_style}"
+            --list-border=rounded
+        )
+    fi
+
+    if fzf_at_least 0.60.0; then
+        fzf_args+=("--accept-nth=${path_field}")
+    fi
+
+    if fzf_at_least 0.61.0; then
+        fzf_args+=(--ghost="Filter repo, branch, status...")
+    fi
+
+    if fzf_at_least 0.63.0; then
+        local footer_border_style="line"
+        fzf_at_least 0.72.0 && footer_border_style="inline"
+        local footer_text="󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM}"
+        if fzf_at_least 0.77.0; then
+            footer_text="󰌑 view · ^t sess · ^d dirty · ^e edit · ^g web · ^o sh"$'\n'"^r scan · ^s sync · ^u fetch · ^v pane · ^f diff · ^x/^z hide"
+        fi
+        fzf_args+=(
+            --layout=reverse
+            "--footer=${footer_text}"
+            "--footer-border=${footer_border_style}"
+            "--list-label=$(format_list_label "$base_name" "$state_dir")"
+        )
+    fi
+
+    if fzf_at_least 0.71.0; then
+        fzf_args+=(
+            --track
+            "--id-nth=${path_field}"
+        )
+    fi
+
+    if fzf_at_least 0.77.0; then
+        fzf_args+=(
+            "--preview=$q_script --preview-status {${path_field}}"
+            "--preview-window=right:${preview_pct}%:wrap:border-rounded,~3,<${flip_threshold}(down,45%,border-rounded)"
+            "--preview-label= 󰊢 Status "
+            "--preview2=$q_script --preview-diff {${path_field}}"
+            "--preview2-window=${preview2_pct}%:wrap:border-rounded"
+            "--preview2-label= ${CONFIG_ICON_DIRTY} Changes "
+        )
+    else
+        fzf_args+=(
+            "--preview=$q_script --preview-helper {${path_field}}"
+            "--preview-window=right:${preview_pct}%:wrap:border-left"
+        )
+    fi
+
+    # Keybindings (never touch ctrl-h/j/k/l/\ — reserved for tmux-tilit)
+    local bind_dirty="ctrl-d:execute-silent($q_script --toggle-dirty-helper $q_state)+${reload_cmd}($reload_scan)"
+    local bind_refresh="ctrl-r:${reload_cmd}($reload_scan)"
+    local bind_sync="ctrl-s:${reload_cmd}($reload_sync)"
+    local bind_fetch="ctrl-u:${reload_cmd}($reload_fetch)"
+
+    if fzf_at_least 0.63.0; then
+        local restore_list_label="bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
+        bind_dirty="${bind_dirty}+${restore_list_label}"
+        bind_refresh="ctrl-r:change-list-label( ${CONFIG_ICON_REFRESH} Refreshing... )+${reload_cmd}($reload_scan)+${restore_list_label}"
+        bind_sync="ctrl-s:change-list-label( ${CONFIG_ICON_SYNC} Syncing... )+${reload_cmd}($reload_sync)+${restore_list_label}"
+        bind_fetch="ctrl-u:change-list-label( ${CONFIG_ICON_UPSTREAM} Fetching... )+${reload_cmd}($reload_fetch)+${restore_list_label}"
+        fzf_args+=("--bind=focus:bg-transform-preview-label($q_script --preview-label-helper status {${path_field}})")
+    fi
+
+    fzf_args+=(
+        "--bind=${bind_dirty}"
+        "--bind=ctrl-e:execute($q_editor {${path_field}} < /dev/tty > /dev/tty 2>&1)+${reload_cmd}($reload_scan)"
+        "--bind=ctrl-g:execute-silent($q_script --browser-helper {${path_field}})"
+        "--bind=ctrl-o:execute(cd {${path_field}} && \${SHELL:-bash} < /dev/tty > /dev/tty 2>&1)+${reload_cmd}($reload_scan)"
+        "--bind=${bind_refresh}"
+        "--bind=${bind_sync}"
+        "--bind=${bind_fetch}"
+    )
+
+    if fzf_at_least 0.52.0 && fzf_at_least 0.45.0; then
+        local bind_click="click-header:transform-nth($q_script --header-nth-helper)"
+        if fzf_at_least 0.63.0; then
+            bind_click="${bind_click}+bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
+        fi
+        fzf_args+=("--bind=${bind_click}")
+    fi
+
+    if fzf_at_least 0.73.0 && ((refresh_interval > 0)); then
+        # Non-blocking reload only: reload-sync inside every() with --track --id-nth freezes input
+        fzf_args+=("--bind=every(${refresh_interval}):bg-transform($q_script --auto-refresh-helper $q_target $recursive $q_state $max_depth $header_mode)")
+    fi
+
+    if fzf_at_least 0.77.0; then
+        fzf_args+=(
+            "--bind=ctrl-v:toggle-preview2"
+            "--bind=ctrl-f:transform($q_script --toggle-diff-helper $q_state $path_field)"
+            "--bind=ctrl-x:exclude"
+            "--bind=ctrl-z:restore-excluded"
+        )
+    fi
+
+    fzf_args+=(--expect=enter,ctrl-t,ctrl-c,esc)
 
     while true; do
         local selected
-        selected="$("$SCRIPT_PATH" --scan-helper "$target_dir" "$recursive" false "$max_depth" | fzf \
-            --ansi \
-            --no-multi \
-            --no-hscroll \
-            --pointer=" " \
-            --delimiter=$'\t' \
-            --with-nth=1 \
-            --header-lines=3 \
-            --prompt="󰊢 repowatch [$(basename "$target_dir")] ❯ " \
-            --query="$initial_query" \
-            --preview="$SCRIPT_PATH --preview-helper {2}" \
-            --preview-window="right:${CONFIG_PREVIEW_PERCENT:-50}%:wrap:border-left" \
-            --bind="ctrl-d:transform-query(if [[ {q} == *${CONFIG_ICON_DIRTY}* ]]; then echo ''; else echo '${CONFIG_ICON_DIRTY} '; fi)" \
-            --bind="ctrl-e:execute($editor_cmd {2} < /dev/tty > /dev/tty 2>&1)+reload($reload_scan)" \
-            --bind="ctrl-g:execute-silent($SCRIPT_PATH --browser-helper {2})" \
-            --bind="ctrl-o:execute(cd {2} && \${SHELL:-bash} < /dev/tty > /dev/tty 2>&1)+reload($reload_scan)" \
-            --bind="ctrl-r:reload($reload_scan)" \
-            --bind="ctrl-s:reload($reload_sync)" \
-            --bind="ctrl-u:reload($reload_fetch)" \
-            --expect=enter,ctrl-t,ctrl-c,esc || true)"
+        selected="$("$SCRIPT_PATH" --scan-state "$target_dir" "$recursive" "$state_dir" "$max_depth" "$header_mode" | fzf "${fzf_args[@]}" || true)"
 
         local key
         key="$(echo "$selected" | head -n1)"
@@ -826,7 +1345,6 @@ main() {
                 open_session_tool "$repo_path"
                 break
             fi
-            initial_query=""
             open_view_tool "$repo_path"
         else
             break
