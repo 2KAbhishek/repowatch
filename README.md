@@ -111,7 +111,7 @@ repowatch -s
 | `<Ctrl-F>`           | **Full Diff**: Toggle diff stats / full diff (`delta` or `git diff`, `0.77+`) |
 | `<Ctrl-X>`           | **Exclude**: Temporarily hide selected repository (`fzf 0.77+`)             |
 | `<Ctrl-Z>`           | **Restore**: Restore hidden repositories (`fzf 0.77+`)                      |
-| `<Click Header>`     | **Column Scope**: Click a column header to scope search; click again to reset (`fzf 0.52+`) |
+| `<Click Header>`     | **Column Scope**: Click a column header to scope search; click again to reset (`fzf 0.77+`) |
 | `<Esc>` / `<Ctrl-C>` | **Quit**: Exit `repowatch`                                                  |
 
 ### ⚙️ Configuration
@@ -141,7 +141,7 @@ dirty_only = false
 recursive = false
 preview_percent = 50
 preview2_percent = 45 # Secondary diff preview share (fzf 0.77+)
-refresh_interval = 30 # Auto-refresh interval in seconds when idle >= 10s (0 disables, fzf 0.73+)
+refresh_interval = 30 # Auto-refresh interval in seconds when idle >= 10s (0 disables, fzf 0.77+)
 
 # Tools
 view_tool = lazygit   # lazygit, tig, gitui, or any git viewer

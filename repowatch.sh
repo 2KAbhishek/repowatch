@@ -196,7 +196,7 @@ Keybindings (in interactive mode):
   <Ctrl-F>                Toggle diff stats / full diff in preview2 (fzf 0.77+)
   <Ctrl-X>                Temporarily hide repository from list (fzf 0.77+)
   <Ctrl-Z>                Restore hidden repositories (fzf 0.77+)
-  <Click Header>          Scope search to clicked column (fzf 0.52+)
+  <Click Header>          Scope search to clicked column (fzf 0.77+)
   <Esc> / <Ctrl-C>        Exit repowatch
 EOF
 }
@@ -529,13 +529,7 @@ scan_repos() {
 
     case "$header_mode" in
     inline)
-        # Single pinned column header for fzf 0.63+ (--header-lines=1 + --footer)
-        echo -e "${header}\t"
-        ;;
-    compact)
-        # Keybindings + column header for fzf 0.59-0.62 (--header-lines=2)
-        local keybindings="${DIM}󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM} ${NC}"
-        echo -e "${keybindings}\t"
+        # Single pinned column header for fzf 0.77+ (--header-lines=1 + --footer)
         echo -e "${header}\t"
         ;;
     *)
@@ -1156,27 +1150,24 @@ main() {
     printf -v q_base '%q' "$base_name"
     printf -v q_editor '%q' "$editor_cmd"
 
+    local has_fzf_077=false
+    fzf_at_least 0.77.0 && has_fzf_077=true
+
     local header_mode="full"
     local header_lines=3
-    if fzf_at_least 0.63.0; then
-        header_mode="inline"
-        header_lines=1
-    elif fzf_at_least 0.59.0; then
-        header_mode="compact"
-        header_lines=2
-    fi
-
     local path_field=2
     local delim=$'\t'
     local with_nth="1"
-    if fzf_at_least 0.52.0; then
+    local reload_cmd="reload"
+
+    if [ "$has_fzf_077" = true ]; then
+        header_mode="inline"
+        header_lines=1
         path_field=6
         delim=$'│|\t'
         with_nth="1..5"
+        reload_cmd="reload-sync"
     fi
-
-    local reload_cmd="reload"
-    fzf_at_least 0.36.0 && reload_cmd="reload-sync"
 
     local reload_scan="$q_script --scan-state $q_target $recursive $q_state $max_depth $header_mode"
     local reload_sync="$q_script --sync-state $q_target $recursive $q_state $max_depth $header_mode"
@@ -1205,76 +1196,11 @@ main() {
     )
 
     if ! fzf_has_custom_colors; then
-        if fzf_at_least 0.52.0; then
+        if [ "$has_fzf_077" = true ]; then
             fzf_args+=("--color=hl:reverse,hl+:bold:reverse,selected-hl:reverse")
         else
             fzf_args+=("--color=hl:reverse,hl+:bold:reverse")
         fi
-    fi
-
-    if fzf_at_least 0.51.0; then
-        fzf_args+=(--highlight-line)
-    fi
-
-    if fzf_at_least 0.54.0; then
-        local info_refresh=0
-        fzf_at_least 0.73.0 && info_refresh="$refresh_interval"
-        fzf_args+=("--info-command=$q_script --info-helper $q_state $info_refresh")
-    fi
-
-    if fzf_at_least 0.59.0; then
-        local header_border_style="line"
-        fzf_at_least 0.72.0 && header_border_style="inline"
-        fzf_args+=(
-            "--header-lines-border=${header_border_style}"
-            --list-border=rounded
-        )
-    fi
-
-    if fzf_at_least 0.60.0; then
-        fzf_args+=("--accept-nth=${path_field}")
-    fi
-
-    if fzf_at_least 0.61.0; then
-        fzf_args+=(--ghost="Filter repo, branch, status...")
-    fi
-
-    if fzf_at_least 0.63.0; then
-        local footer_border_style="line"
-        fzf_at_least 0.72.0 && footer_border_style="inline"
-        local footer_text="󰌑 ${CONFIG_ICON_VIEW} · ^t ${CONFIG_ICON_SESSION} · ^d ${CONFIG_ICON_DIRTY} · ^e ${CONFIG_ICON_EDIT} · ^g ${CONFIG_ICON_WEB} · ^o ${CONFIG_ICON_SHELL} · ^r ${CONFIG_ICON_REFRESH} · ^s ${CONFIG_ICON_SYNC} · ^u ${CONFIG_ICON_UPSTREAM}"
-        if fzf_at_least 0.77.0; then
-            footer_text="󰌑 view · ^t sess · ^d dirty · ^e edit · ^g web · ^o sh"$'\n'"^r scan · ^s sync · ^u fetch · ^v pane · ^f diff · ^x/^z hide"
-        fi
-        fzf_args+=(
-            --layout=reverse
-            "--footer=${footer_text}"
-            "--footer-border=${footer_border_style}"
-            "--list-label=$(format_list_label "$base_name" "$state_dir")"
-        )
-    fi
-
-    if fzf_at_least 0.71.0; then
-        fzf_args+=(
-            --track
-            "--id-nth=${path_field}"
-        )
-    fi
-
-    if fzf_at_least 0.77.0; then
-        fzf_args+=(
-            "--preview=$q_script --preview-status {${path_field}}"
-            "--preview-window=right:${preview_pct}%:wrap:border-rounded,~3,<${flip_threshold}(down,45%,border-rounded)"
-            "--preview-label= 󰊢 Status "
-            "--preview2=$q_script --preview-diff {${path_field}}"
-            "--preview2-window=${preview2_pct}%:wrap:border-rounded"
-            "--preview2-label= ${CONFIG_ICON_DIRTY} Changes "
-        )
-    else
-        fzf_args+=(
-            "--preview=$q_script --preview-helper {${path_field}}"
-            "--preview-window=right:${preview_pct}%:wrap:border-left"
-        )
     fi
 
     # Keybindings (never touch ctrl-h/j/k/l/\ — reserved for tmux-tilit)
@@ -1283,13 +1209,50 @@ main() {
     local bind_sync="ctrl-s:${reload_cmd}($reload_sync)"
     local bind_fetch="ctrl-u:${reload_cmd}($reload_fetch)"
 
-    if fzf_at_least 0.63.0; then
+    if [ "$has_fzf_077" = true ]; then
+        local footer_text="󰌑 view · ^t sess · ^d dirty · ^e edit · ^g web · ^o sh"$'\n'"^r scan · ^s sync · ^u fetch · ^v pane · ^f diff · ^x/^z hide"
         local restore_list_label="bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
         bind_dirty="${bind_dirty}+${restore_list_label}"
         bind_refresh="ctrl-r:change-list-label( ${CONFIG_ICON_REFRESH} Refreshing... )+${reload_cmd}($reload_scan)+${restore_list_label}"
         bind_sync="ctrl-s:change-list-label( ${CONFIG_ICON_SYNC} Syncing... )+${reload_cmd}($reload_sync)+${restore_list_label}"
         bind_fetch="ctrl-u:change-list-label( ${CONFIG_ICON_UPSTREAM} Fetching... )+${reload_cmd}($reload_fetch)+${restore_list_label}"
-        fzf_args+=("--bind=focus:bg-transform-preview-label($q_script --preview-label-helper status {${path_field}})")
+
+        fzf_args+=(
+            --highlight-line
+            "--info-command=$q_script --info-helper $q_state $refresh_interval"
+            --header-lines-border=inline
+            --list-border=rounded
+            "--accept-nth=${path_field}"
+            --ghost="Filter repo, branch, status..."
+            --layout=reverse
+            "--footer=${footer_text}"
+            --footer-border=inline
+            "--list-label=$(format_list_label "$base_name" "$state_dir")"
+            --track
+            "--id-nth=${path_field}"
+            "--preview=$q_script --preview-status {${path_field}}"
+            "--preview-window=right:${preview_pct}%:wrap:border-rounded,~3,<${flip_threshold}(down,45%,border-rounded)"
+            "--preview-label= 󰊢 Status "
+            "--preview2=$q_script --preview-diff {${path_field}}"
+            "--preview2-window=${preview2_pct}%:wrap:border-rounded"
+            "--preview2-label= ${CONFIG_ICON_DIRTY} Changes "
+            "--bind=focus:bg-transform-preview-label($q_script --preview-label-helper status {${path_field}})"
+            "--bind=click-header:transform-nth($q_script --header-nth-helper)+${restore_list_label}"
+            "--bind=ctrl-v:toggle-preview2"
+            "--bind=ctrl-f:transform($q_script --toggle-diff-helper $q_state $path_field)"
+            "--bind=ctrl-x:exclude"
+            "--bind=ctrl-z:restore-excluded"
+        )
+
+        if ((refresh_interval > 0)); then
+            # Non-blocking reload only: reload-sync inside every() with --track --id-nth freezes input
+            fzf_args+=("--bind=every(${refresh_interval}):bg-transform($q_script --auto-refresh-helper $q_target $recursive $q_state $max_depth $header_mode)")
+        fi
+    else
+        fzf_args+=(
+            "--preview=$q_script --preview-helper {${path_field}}"
+            "--preview-window=right:${preview_pct}%:wrap:border-left"
+        )
     fi
 
     fzf_args+=(
@@ -1300,31 +1263,8 @@ main() {
         "--bind=${bind_refresh}"
         "--bind=${bind_sync}"
         "--bind=${bind_fetch}"
+        "--expect=enter,ctrl-t,ctrl-c,esc"
     )
-
-    if fzf_at_least 0.52.0 && fzf_at_least 0.45.0; then
-        local bind_click="click-header:transform-nth($q_script --header-nth-helper)"
-        if fzf_at_least 0.63.0; then
-            bind_click="${bind_click}+bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
-        fi
-        fzf_args+=("--bind=${bind_click}")
-    fi
-
-    if fzf_at_least 0.73.0 && ((refresh_interval > 0)); then
-        # Non-blocking reload only: reload-sync inside every() with --track --id-nth freezes input
-        fzf_args+=("--bind=every(${refresh_interval}):bg-transform($q_script --auto-refresh-helper $q_target $recursive $q_state $max_depth $header_mode)")
-    fi
-
-    if fzf_at_least 0.77.0; then
-        fzf_args+=(
-            "--bind=ctrl-v:toggle-preview2"
-            "--bind=ctrl-f:transform($q_script --toggle-diff-helper $q_state $path_field)"
-            "--bind=ctrl-x:exclude"
-            "--bind=ctrl-z:restore-excluded"
-        )
-    fi
-
-    fzf_args+=("--expect=enter,ctrl-t,ctrl-c,esc")
 
     while true; do
         local selected

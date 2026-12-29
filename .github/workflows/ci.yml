@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y bats shellcheck git jq
+
+      - name: Syntax check
+        run: bash -n repowatch.sh
+
+      - name: ShellCheck
+        run: shellcheck -S warning repowatch.sh
+
+      - name: Bats tests
+        run: bats --print-output-on-failure tests/

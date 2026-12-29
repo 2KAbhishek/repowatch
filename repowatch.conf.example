@@ -31,7 +31,7 @@ preview_percent = 50
 # Secondary diff preview height percentage when using fzf 0.77+ (default: 45)
 preview2_percent = 45
 
-# Auto-refresh interval in seconds when idle >= 10s on fzf 0.73+ (0 disables)
+# Auto-refresh interval in seconds when idle >= 10s on fzf 0.77+ (0 disables)
 refresh_interval = 30
 
 # -----------------------------------------------------------------------------
