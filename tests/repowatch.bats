@@ -745,3 +745,46 @@ EOF
     wait
     [ "$(cat "$url_log")" = "https://github.com/owner/repo" ]
 }
+
+@test "scope_name_for_nth maps column numbers 1..5" {
+    [ "$(scope_name_for_nth 1)" = "repo" ]
+    [ "$(scope_name_for_nth 2)" = "status" ]
+    [ "$(scope_name_for_nth 3)" = "branch" ]
+    [ "$(scope_name_for_nth 4)" = "updated" ]
+    [ "$(scope_name_for_nth 5)" = "commit" ]
+    [ -z "$(scope_name_for_nth 6)" ]
+}
+
+@test "main falls back to tab delimiter when repo path contains box pipe │" {
+    local root="$TEST_TMP/dir│pipe"
+    local repo="$root/demo"
+    mkdir -p "$repo"
+    git -C "$repo" init -q
+    git -C "$repo" config user.email "test@example.com"
+    git -C "$repo" config user.name "Test"
+    echo hi >"$repo/a.txt"
+    git -C "$repo" add a.txt
+    git -C "$repo" commit -qm "init"
+
+    local args_log="$TEST_TMP/rw_pipe_args.txt"
+    local bin_dir="$TEST_TMP/pipe_bin"
+    mkdir -p "$bin_dir"
+    cat >"$bin_dir/fzf" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "--version" ]]; then
+    echo "0.77.0 (stub)"
+    exit 0
+fi
+printf '%s\n' "\$@" >"$args_log"
+cat >/dev/null
+printf 'esc\n\n'
+EOF
+    chmod +x "$bin_dir/fzf"
+
+    run env PATH="$bin_dir:$PATH" bash "$REPOWATCH_BIN" "$root"
+    [ "$status" -eq 0 ]
+    grep -q -- $'--delimiter=\t' "$args_log"
+    grep -q -- '--accept-nth=2' "$args_log"
+    ! grep -q -- 'click-header:' "$args_log"
+}
+

@@ -680,20 +680,22 @@ read_diff_mode() {
     fi
 }
 
+scope_name_for_nth() {
+    case "${1:-}" in
+    1) echo "repo" ;;
+    2) echo "status" ;;
+    3) echo "branch" ;;
+    4) echo "updated" ;;
+    5) echo "commit" ;;
+    esac
+}
+
 format_list_label() {
     local base_name="$1"
     local state_dir="$2"
-    local dirty scope_raw scope_name=""
+    local dirty scope_name
     dirty="$(read_dirty_state "$state_dir")"
-    scope_raw="${FZF_NTH:-}"
-
-    case "$scope_raw" in
-    1) scope_name="repo" ;;
-    2) scope_name="status" ;;
-    3) scope_name="branch" ;;
-    4) scope_name="updated" ;;
-    5) scope_name="commit" ;;
-    esac
+    scope_name="$(scope_name_for_nth "${FZF_NTH:-}")"
 
     local label="  ${base_name}"
     [ "$dirty" = "true" ] && label="${label} · ${CONFIG_ICON_DIRTY} dirty"
@@ -1161,13 +1163,30 @@ main() {
     local with_nth="1"
     local reload_cmd="reload"
 
+    local use_col_delim=false
     if [ "$has_fzf_077" = true ]; then
         header_mode="inline"
         header_lines=1
-        path_field=6
-        delim=$'│|\t'
-        with_nth="1..5"
         reload_cmd="reload-sync"
+        use_col_delim=true
+        if [[ "$target_dir" == *│* ]]; then
+            use_col_delim=false
+        else
+            local -a _check_dirs=()
+            local _d
+            find_repo_dirs "$target_dir" "$recursive" _check_dirs "$max_depth"
+            for _d in "${_check_dirs[@]}"; do
+                if [[ "$_d" == *│* ]]; then
+                    use_col_delim=false
+                    break
+                fi
+            done
+        fi
+        if [ "$use_col_delim" = true ]; then
+            path_field=6
+            delim=$'│|\t'
+            with_nth="1..5"
+        fi
     fi
 
     local reload_scan="$q_script --scan-state $q_target $recursive $q_state $max_depth $header_mode"
@@ -1238,12 +1257,15 @@ main() {
             "--preview2-window=${preview2_pct}%:wrap:border-rounded"
             "--preview2-label= ${CONFIG_ICON_DIRTY} Changes "
             "--bind=focus:bg-transform-preview-label($q_script --preview-label-helper status {${path_field}})"
-            "--bind=click-header:transform-nth($q_script --header-nth-helper)+${restore_list_label}"
             "--bind=ctrl-v:toggle-preview2"
             "--bind=ctrl-f:transform($q_script --toggle-diff-helper $q_state $path_field)"
             "--bind=ctrl-x:exclude"
             "--bind=ctrl-z:restore-excluded"
         )
+
+        if [ "$use_col_delim" = true ]; then
+            fzf_args+=("--bind=click-header:transform-nth($q_script --header-nth-helper)+${restore_list_label}")
+        fi
 
         if ((refresh_interval > 0)); then
             # Non-blocking reload only: reload-sync inside every() with --track --id-nth freezes input
