@@ -836,11 +836,12 @@ preview_repo_diff_full() {
     [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ] && exit 0
 
     local width="${FZF_PREVIEW2_COLUMNS:-${FZF_PREVIEW_COLUMNS:-80}}"
-    local staged_diff unstaged_diff
-    staged_diff="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --color=always 2>&1 || true)"
-    unstaged_diff="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --color=always 2>&1 || true)"
+    local max_lines=400
+    local has_staged=false has_unstaged=false
+    git -c gc.auto=0 --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --quiet 2>/dev/null || has_staged=true
+    git -c gc.auto=0 --no-optional-locks -C "$repo_dir" diff --no-ext-diff --quiet 2>/dev/null || has_unstaged=true
 
-    if [ -z "$staged_diff" ] && [ -z "$unstaged_diff" ]; then
+    if [ "$has_staged" = false ] && [ "$has_unstaged" = false ]; then
         preview_repo_diff "$repo_dir"
         return 0
     fi
@@ -848,22 +849,22 @@ preview_repo_diff_full() {
     local use_delta=false
     command -v delta &>/dev/null && use_delta=true
 
-    if [ -n "$staged_diff" ]; then
+    if [ "$has_staged" = true ]; then
         echo -e "${GREEN} Staged Diff:${NC}"
         if [ "$use_delta" = true ]; then
-            printf '%s\n' "$staged_diff" | delta --paging=never --width="$width" 2>/dev/null || printf '%s\n' "$staged_diff"
+            git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --color=always 2>/dev/null | head -n "$max_lines" | delta --paging=never --width="$width" 2>/dev/null || true
         else
-            printf '%s\n' "$staged_diff"
+            git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --color=always 2>/dev/null | head -n "$max_lines" || true
         fi
     fi
 
-    if [ -n "$unstaged_diff" ]; then
-        [ -n "$staged_diff" ] && echo
+    if [ "$has_unstaged" = true ]; then
+        [ "$has_staged" = true ] && echo
         echo -e "${YELLOW} Unstaged Diff:${NC}"
         if [ "$use_delta" = true ]; then
-            printf '%s\n' "$unstaged_diff" | delta --paging=never --width="$width" 2>/dev/null || printf '%s\n' "$unstaged_diff"
+            git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --color=always 2>/dev/null | head -n "$max_lines" | delta --paging=never --width="$width" 2>/dev/null || true
         else
-            printf '%s\n' "$unstaged_diff"
+            git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --color=always 2>/dev/null | head -n "$max_lines" || true
         fi
     fi
 }
@@ -1205,9 +1206,9 @@ main() {
 
     if ! fzf_has_custom_colors; then
         if fzf_at_least 0.52.0; then
-            fzf_args+=(--color=hl:reverse,hl+:bold:reverse,selected-hl:reverse)
+            fzf_args+=("--color=hl:reverse,hl+:bold:reverse,selected-hl:reverse")
         else
-            fzf_args+=(--color=hl:reverse,hl+:bold:reverse)
+            fzf_args+=("--color=hl:reverse,hl+:bold:reverse")
         fi
     fi
 
@@ -1323,7 +1324,7 @@ main() {
         )
     fi
 
-    fzf_args+=(--expect=enter,ctrl-t,ctrl-c,esc)
+    fzf_args+=("--expect=enter,ctrl-t,ctrl-c,esc")
 
     while true; do
         local selected
