@@ -5,8 +5,8 @@ REPOWATCH_BIN="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)/repowatch.sh"
 load_repowatch() {
     # shellcheck source=../repowatch.sh
     source "$REPOWATCH_BIN"
-    # repowatch.sh sets -e globally; keep bats test flow controlled by assertions/run.
-    set +e
+    # Keep errexit enabled: bats relies on set -eE to detect failing assertions in @test blocks.
+    set -eE
     # Force deterministic HOME/config so host dotfiles never leak into tests.
     export REPOWATCH_CONFIG="${TEST_TMP}/nonexistent-config"
 }

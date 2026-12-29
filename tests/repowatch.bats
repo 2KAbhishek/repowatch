@@ -93,8 +93,10 @@ EOF
     [ -z "$(get_repo_summary "$clean" true)" ]
 
     out_empty="$(get_repo_summary "$empty" false | strip_ansi)"
-    [[ "$out_empty" == *"(empty)"* ]]
-    [[ "$out_empty" == *"No commits yet"* ]]
+    [[ "$out_empty" == $'1\t0\t'* ]]
+    [[ "$out_empty" == *"main"* ]]
+    [[ "$out_empty" == *"never"* ]]
+    [[ "$out_empty" == *"No commits"* ]]
     [ -z "$(get_repo_summary "$empty" true)" ]
 
     out_dirty="$(get_repo_summary "$dirty" true | strip_ansi)"
@@ -342,4 +344,404 @@ EOF
     [[ "$args" != *"ctrl-f:"* ]]
     [[ "$args" != *"ctrl-x:"* ]]
     [[ "$args" != *"ctrl-z:"* ]]
+}
+
+# --- find_repo_dirs ---
+
+@test "find_repo_dirs handles non-recursive, recursive max_depth, and nested fallback" {
+    local ws="${TEST_TMP}/ws"
+    local projects="${TEST_TMP}/projects"
+    local -a dirs
+
+    create_test_repo "${ws}/alpha"
+    create_test_repo "${ws}/beta"
+    create_test_repo "${ws}/group/nested"
+    create_test_repo "${ws}/a/b/deep"
+
+    # Non-recursive returns only direct child repos when any exist
+    find_repo_dirs "$ws" false dirs 3
+    [ "${#dirs[@]}" -eq 2 ]
+    [ "${dirs[0]}" = "${ws}/alpha" ]
+    [ "${dirs[1]}" = "${ws}/beta" ]
+
+    # Recursive honors max_depth (.git is at repo depth + 1)
+    find_repo_dirs "$ws" true dirs 2
+    [ "${#dirs[@]}" -eq 2 ]
+    [ "${dirs[0]}" = "${ws}/alpha" ]
+    [ "${dirs[1]}" = "${ws}/beta" ]
+
+    find_repo_dirs "$ws" true dirs 3
+    [ "${#dirs[@]}" -eq 3 ]
+    [ "${dirs[0]}" = "${ws}/alpha" ]
+    [ "${dirs[1]}" = "${ws}/beta" ]
+    [ "${dirs[2]}" = "${ws}/group/nested" ]
+
+    find_repo_dirs "$ws" true dirs 4
+    [ "${#dirs[@]}" -eq 4 ]
+    [ "${dirs[0]}" = "${ws}/a/b/deep" ]
+
+    # Fallback recursive scan when top-level has no direct git repos
+    create_test_repo "${projects}/group/one"
+    create_test_repo "${projects}/group/two"
+    create_test_repo "${projects}/a/b/deep"
+
+    find_repo_dirs "$projects" false dirs 3
+    [ "${#dirs[@]}" -eq 2 ]
+    [ "${dirs[0]}" = "${projects}/group/one" ]
+    [ "${dirs[1]}" = "${projects}/group/two" ]
+}
+
+@test "find_repo_dirs deduplicates results and includes target_dir when it is a repo" {
+    local parent="${TEST_TMP}/parent-repo"
+    local -a dirs
+
+    create_test_repo "$parent"
+    create_test_repo "${parent}/child"
+
+    find_repo_dirs "$parent" false dirs 3
+    [ "${#dirs[@]}" -eq 2 ]
+    [ "${dirs[0]}" = "$parent" ]
+    [ "${dirs[1]}" = "${parent}/child" ]
+
+    # Stub find to emit duplicate .git paths and verify sort -u deduplication
+    local bin="${TEST_TMP}/bin-find"
+    mkdir -p "$bin"
+    cat >"${bin}/find" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "${parent}/.git" "${parent}/child/.git" "${parent}/.git"
+EOF
+    chmod +x "${bin}/find"
+
+    PATH="${bin}:${PATH}" find_repo_dirs "$parent" true dirs 3
+    [ "${#dirs[@]}" -eq 2 ]
+    [ "${dirs[0]}" = "$parent" ]
+    [ "${dirs[1]}" = "${parent}/child" ]
+}
+
+# --- scan_repos (dirty filter & empty states) ---
+
+@test "scan_repos dirty-only filter hides clean repos and keeps dirty, ahead, and behind" {
+    local ws="${TEST_TMP}/ws"
+    local remote="${TEST_TMP}/remote.git"
+
+    git init -q --bare -b main "$remote"
+    create_test_repo "${ws}/clean" "clean commit"
+    create_test_repo "${ws}/dirty" "dirty commit"
+    create_test_repo "${ws}/ahead" "ahead base"
+    git -C "${ws}/ahead" remote add origin "$remote"
+    git -C "${ws}/ahead" push -q -u origin main
+
+    git clone -q "$remote" "${ws}/behind"
+    git -C "${ws}/behind" config user.name "Test User"
+    git -C "${ws}/behind" config user.email "test@example.com"
+
+    # Dirty repo has an untracked file
+    echo "untracked" >"${ws}/dirty/file.txt"
+
+    # Ahead repo has a new unpushed commit
+    echo "ahead" >"${ws}/ahead/a.txt"
+    git -C "${ws}/ahead" add a.txt
+    git -C "${ws}/ahead" commit -q -m "local ahead"
+
+    # Advance remote via a separate clone and fetch in behind repo
+    local pusher="${TEST_TMP}/pusher"
+    git clone -q "$remote" "$pusher"
+    git -C "$pusher" config user.name "Test User"
+    git -C "$pusher" config user.email "test@example.com"
+    echo "remote" >"${pusher}/r.txt"
+    git -C "$pusher" add r.txt
+    git -C "$pusher" commit -q -m "remote update"
+    git -C "$pusher" push -q origin main
+    git -C "${ws}/behind" fetch -q origin
+
+    local out
+    out="$("$REPOWATCH_BIN" --scan-helper "$ws" false true | sed '1,3d' | strip_ansi)"
+    [[ "$out" != *"${ws}/clean"* ]]
+    [[ "$out" == *"${ws}/dirty"* ]]
+    [[ "$out" == *"${ws}/ahead"* ]]
+    [[ "$out" == *"${ws}/behind"* ]]
+}
+
+@test "scan_repos reports empty directory and all-clean state" {
+    local empty_ws="${TEST_TMP}/empty-ws"
+    local clean_ws="${TEST_TMP}/clean-ws"
+    mkdir -p "$empty_ws"
+    create_test_repo "${clean_ws}/only-clean" "clean commit"
+
+    local out_empty out_clean
+    out_empty="$("$REPOWATCH_BIN" --scan-helper "$empty_ws" false false | strip_ansi)"
+    [[ "$out_empty" == *"No git repositories found"* ]]
+
+    out_clean="$("$REPOWATCH_BIN" --scan-helper "$clean_ws" false true | strip_ansi)"
+    [[ "$out_clean" == *"All repositories clean"* ]]
+}
+
+# --- sync_single_repo ---
+
+@test "sync_single_repo fast-forward pulls when behind and worktree is clean" {
+    local remote="${TEST_TMP}/remote.git"
+    local repo_a="${TEST_TMP}/repo_a"
+    local repo_b="${TEST_TMP}/repo_b"
+
+    git init -q --bare -b main "$remote"
+    create_test_repo "$repo_a" "base"
+    git -C "$repo_a" remote add origin "$remote"
+    git -C "$repo_a" push -q -u origin main
+
+    git clone -q "$remote" "$repo_b"
+    git -C "$repo_b" config user.name "Test User"
+    git -C "$repo_b" config user.email "test@example.com"
+
+    echo "upstream change" >"$repo_a/upstream.txt"
+    git -C "$repo_a" add upstream.txt
+    git -C "$repo_a" commit -q -m "upstream commit"
+    git -C "$repo_a" push -q origin main
+
+    run sync_single_repo "$repo_b"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$repo_b" rev-parse HEAD)" = "$(git -C "$repo_a" rev-parse HEAD)" ]
+    [ -f "$repo_b/upstream.txt" ]
+}
+
+@test "sync_single_repo skips pull when behind and worktree is dirty" {
+    local remote="${TEST_TMP}/remote.git"
+    local repo_a="${TEST_TMP}/repo_a"
+    local repo_b="${TEST_TMP}/repo_b"
+
+    git init -q --bare -b main "$remote"
+    create_test_repo "$repo_a" "base"
+    git -C "$repo_a" remote add origin "$remote"
+    git -C "$repo_a" push -q -u origin main
+
+    git clone -q "$remote" "$repo_b"
+    git -C "$repo_b" config user.name "Test User"
+    git -C "$repo_b" config user.email "test@example.com"
+
+    local old_head
+    old_head="$(git -C "$repo_b" rev-parse HEAD)"
+
+    echo "upstream change" >"$repo_a/upstream.txt"
+    git -C "$repo_a" add upstream.txt
+    git -C "$repo_a" commit -q -m "upstream commit"
+    git -C "$repo_a" push -q origin main
+
+    echo "local uncommitted edit" >>"$repo_b/README.md"
+
+    run sync_single_repo "$repo_b"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$repo_b" rev-parse HEAD)" = "$old_head" ]
+    [ ! -f "$repo_b/upstream.txt" ]
+    [[ "$(cat "$repo_b/README.md")" == *"local uncommitted edit"* ]]
+}
+
+@test "sync_single_repo pushes when ahead of remote" {
+    local remote="${TEST_TMP}/remote.git"
+    local repo_a="${TEST_TMP}/repo_a"
+
+    git init -q --bare -b main "$remote"
+    create_test_repo "$repo_a" "base"
+    git -C "$repo_a" remote add origin "$remote"
+    git -C "$repo_a" push -q -u origin main
+
+    echo "local commit" >"$repo_a/local.txt"
+    git -C "$repo_a" add local.txt
+    git -C "$repo_a" commit -q -m "ahead commit"
+
+    run sync_single_repo "$repo_a"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$remote" rev-parse main)" = "$(git -C "$repo_a" rev-parse HEAD)" ]
+}
+
+# --- init_config ---
+
+@test "init_config creates config when missing and preserves existing file" {
+    local tmp_xdg="${TEST_TMP}/xdg"
+    local tmp_home="${TEST_TMP}/home"
+    local cfg="${tmp_xdg}/repowatch/config"
+    local example="$(dirname "$REPOWATCH_BIN")/repowatch.conf.example"
+
+    run env XDG_CONFIG_HOME="$tmp_xdg" HOME="$tmp_home" "$REPOWATCH_BIN" --init-config
+    [ "$status" -eq 0 ]
+    [ -f "$cfg" ]
+    cmp -s "$example" "$cfg"
+
+    local sentinel="# custom config"
+    printf '%s\n' "$sentinel" >"$cfg"
+
+    run env XDG_CONFIG_HOME="$tmp_xdg" HOME="$tmp_home" "$REPOWATCH_BIN" --init-config
+    [ "$status" -eq 0 ]
+    [[ "$(printf '%s' "$output" | strip_ansi)" == *"already exists"* ]]
+    [ "$(cat "$cfg")" = "$sentinel" ]
+
+    # Falls back to $HOME/.config/repowatch/config when XDG_CONFIG_HOME is unset
+    run env -u XDG_CONFIG_HOME HOME="$tmp_home" "$REPOWATCH_BIN" --init-config
+    [ "$status" -eq 0 ]
+    [ -f "${tmp_home}/.config/repowatch/config" ]
+    cmp -s "$example" "${tmp_home}/.config/repowatch/config"
+}
+
+# --- display_help, --version, unknown option ---
+
+@test "CLI handles help, version, and unknown options" {
+    run "$REPOWATCH_BIN" -h
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Usage: repowatch"* ]]
+    [[ "$output" == *"Options:"* ]]
+
+    run "$REPOWATCH_BIN" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Keybindings"* ]]
+
+    run "$REPOWATCH_BIN" -v
+    [ "$status" -eq 0 ]
+    [ "$output" = "repowatch v${VERSION}" ]
+
+    run "$REPOWATCH_BIN" --version
+    [ "$status" -eq 0 ]
+    [ "$output" = "repowatch v${VERSION}" ]
+
+    run "$REPOWATCH_BIN" --unknown-flag
+    [ "$status" -eq 1 ]
+    [[ "$(printf '%s' "$output" | strip_ansi)" == *"Unknown option: --unknown-flag"* ]]
+}
+
+# --- preview_repo_status & preview_repo ---
+
+@test "preview_repo_status reports remote, status, unpushed commits, and recent commits" {
+    local remote="${TEST_TMP}/remote.git"
+    local repo="${TEST_TMP}/preview-status"
+
+    git init -q --bare -b main "$remote"
+    create_test_repo "$repo" "initial preview commit"
+    git -C "$repo" remote add origin "$remote"
+    git -C "$repo" push -q -u origin main
+
+    run "$REPOWATCH_BIN" --preview-status "$repo"
+    [ "$status" -eq 0 ]
+    local clean_out
+    clean_out="$(printf '%s' "$output" | strip_ansi)"
+    [[ "$clean_out" == *"$repo"* ]]
+    [[ "$clean_out" == *"$remote"* ]]
+    [[ "$clean_out" == *"Git Status:"* ]]
+    [[ "$clean_out" == *"Recent Commits:"* ]]
+    [[ "$clean_out" == *"initial preview commit"* ]]
+    [[ "$clean_out" == *"(Test User)"* ]]
+    [[ "$clean_out" != *"Unpushed Commits"* ]]
+
+    # Add an unpushed commit and dirty working tree changes
+    echo "unpushed" >"$repo/unpushed.txt"
+    git -C "$repo" add unpushed.txt
+    git -C "$repo" commit -q -m "my unpushed commit"
+    echo "dirty" >>"$repo/README.md"
+    echo "new" >"$repo/untracked.txt"
+
+    run "$REPOWATCH_BIN" --preview-status "$repo"
+    [ "$status" -eq 0 ]
+    local dirty_out
+    dirty_out="$(printf '%s' "$output" | strip_ansi)"
+    [[ "$dirty_out" == *"Unpushed Commits (1):"* ]]
+    [[ "$dirty_out" == *"my unpushed commit"* ]]
+    [[ "$dirty_out" == *"README.md"* ]]
+    [[ "$dirty_out" == *"untracked.txt"* ]]
+}
+
+@test "preview_repo shows status and changes summary for clean and dirty repos" {
+    local repo="${TEST_TMP}/preview-full"
+    create_test_repo "$repo" "base commit"
+
+    run "$REPOWATCH_BIN" --preview-helper "$repo"
+    [ "$status" -eq 0 ]
+    local clean_out
+    clean_out="$(printf '%s' "$output" | strip_ansi)"
+    [[ "$clean_out" == *"No remote"* ]]
+    [[ "$clean_out" == *"base commit"* ]]
+    [[ "$clean_out" != *"Changes Summary:"* ]]
+
+    echo "staged data" >"$repo/staged.txt"
+    git -C "$repo" add staged.txt
+    echo "unstaged edit" >>"$repo/README.md"
+
+    run "$REPOWATCH_BIN" --preview-helper "$repo"
+    [ "$status" -eq 0 ]
+    local dirty_out
+    dirty_out="$(printf '%s' "$output" | strip_ansi)"
+    [[ "$dirty_out" == *"Changes Summary:"* ]]
+    [[ "$dirty_out" == *"Staged:"* ]]
+    [[ "$dirty_out" == *"staged.txt"* ]]
+    [[ "$dirty_out" == *"Unstaged:"* ]]
+    [[ "$dirty_out" == *"README.md"* ]]
+}
+
+# --- resolve_header_nth ---
+
+@test "resolve_header_nth maps column header words and toggles active column" {
+    local got
+    got="$(FZF_CLICK_HEADER_WORD="Repository" FZF_NTH="" resolve_header_nth)"; [ "$got" = "1" ]
+    got="$(FZF_CLICK_HEADER_WORD="repo" FZF_NTH="" resolve_header_nth)";       [ "$got" = "1" ]
+    got="$(FZF_CLICK_HEADER_WORD="Status" FZF_NTH="" resolve_header_nth)";     [ "$got" = "2" ]
+    got="$(FZF_CLICK_HEADER_WORD="BRANCH" FZF_NTH="" resolve_header_nth)";     [ "$got" = "3" ]
+    got="$(FZF_CLICK_HEADER_WORD="Updated" FZF_NTH="" resolve_header_nth)";    [ "$got" = "4" ]
+    got="$(FZF_CLICK_HEADER_WORD="date" FZF_NTH="" resolve_header_nth)";       [ "$got" = "4" ]
+    got="$(FZF_CLICK_HEADER_WORD="Last" FZF_NTH="" resolve_header_nth)";       [ "$got" = "5" ]
+    got="$(FZF_CLICK_HEADER_WORD="Commit" FZF_NTH="" resolve_header_nth)";     [ "$got" = "5" ]
+
+    # Clicking active column resets to 1..5
+    got="$(FZF_CLICK_HEADER_WORD="Status" FZF_NTH="2" resolve_header_nth)";    [ "$got" = "1..5" ]
+
+    # Falls back to FZF_CLICK_HEADER_NTH when word is unrecognized
+    got="$(FZF_CLICK_HEADER_WORD="│" FZF_CLICK_HEADER_NTH="3" FZF_NTH="" resolve_header_nth)"; [ "$got" = "3" ]
+
+    # Unrecognized word and empty/invalid nth resets to 1..5
+    got="$(FZF_CLICK_HEADER_WORD="unknown" FZF_CLICK_HEADER_NTH="" FZF_NTH="" resolve_header_nth)"; [ "$got" = "1..5" ]
+    got="$(FZF_CLICK_HEADER_WORD="unknown" FZF_CLICK_HEADER_NTH="9" FZF_NTH="" resolve_header_nth)"; [ "$got" = "1..5" ]
+}
+
+# --- open_in_browser ---
+
+@test "open_in_browser normalizes SSH and HTTPS URLs and falls back to open" {
+    local bin_xdg="${TEST_TMP}/bin-xdg"
+    local bin_open="${TEST_TMP}/bin-open"
+    local url_log="${TEST_TMP}/url.log"
+    local repo="${TEST_TMP}/browser-repo"
+
+    create_test_repo "$repo"
+
+    mkdir -p "$bin_xdg"
+    cat >"${bin_xdg}/xdg-open" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >"${url_log}"
+EOF
+    chmod +x "${bin_xdg}/xdg-open"
+
+    # No remote does not call opener
+    PATH="${bin_xdg}:${PATH}" open_in_browser "$repo"
+    wait
+    [ ! -f "$url_log" ]
+
+    # SSH remote URL
+    git -C "$repo" remote add origin "git@github.com:owner/repo.git"
+    PATH="${bin_xdg}:${PATH}" open_in_browser "$repo"
+    wait
+    [ "$(cat "$url_log")" = "https://github.com/owner/repo" ]
+
+    # HTTPS remote URL with .git suffix
+    rm -f "$url_log"
+    git -C "$repo" remote set-url origin "https://github.com/owner/repo.git"
+    PATH="${bin_xdg}:${PATH}" open_in_browser "$repo"
+    wait
+    [ "$(cat "$url_log")" = "https://github.com/owner/repo" ]
+
+    # Fallback to `open` when `xdg-open` is unavailable
+    rm -f "$url_log"
+    mkdir -p "$bin_open"
+    ln -s "$(command -v git)" "${bin_open}/git"
+    cat >"${bin_open}/open" <<EOF
+#!/bin/bash
+printf '%s\n' "\$1" >"${url_log}"
+EOF
+    chmod +x "${bin_open}/open"
+
+    PATH="${bin_open}" open_in_browser "$repo"
+    wait
+    [ "$(cat "$url_log")" = "https://github.com/owner/repo" ]
 }

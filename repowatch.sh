@@ -569,9 +569,10 @@ scan_repos() {
     rows="$(printf "%s\0" "${repo_dirs[@]}" | xargs -0 -P "$CONFIG_PARALLEL_JOBS" -I {} bash -c 'get_repo_summary "$@"' _ {} "$dirty_filter" | sort -k1,1n -k2,2nr | cut -f3-)"
 
     if [ -z "$rows" ] && [ "$dirty_filter" = "true" ]; then
-        local clean_pad
-        printf -v clean_pad "%-*s" "$CONFIG_REPO_WIDTH" "All repositories clean"
-        echo -e "${GREEN}${CONFIG_ICON_CLEAN}${NC} ${DIM}${clean_pad:2}${NC} ${SEP} ${GREEN}clean${NC}      ${SEP} ${DIM}-${NC}          ${SEP} ${DIM}-${NC}       ${SEP} ${DIM}Press Ctrl-D to show all repos${NC}\t"
+        local clean_pad clean_width=$((CONFIG_REPO_WIDTH - 2))
+        ((clean_width < 0)) && clean_width=0
+        printf -v clean_pad "%-*s" "$clean_width" "All repositories clean"
+        echo -e "${GREEN}${CONFIG_ICON_CLEAN}${NC} ${DIM}${clean_pad}${NC} ${SEP} ${GREEN}clean${NC}      ${SEP} ${DIM}-${NC}          ${SEP} ${DIM}-${NC}       ${SEP} ${DIM}Press Ctrl-D to show all repos${NC}\t"
         return 0
     fi
 
