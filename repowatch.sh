@@ -98,10 +98,16 @@ load_config() {
     [ ! -f "$config_file" ] && return 0
 
     while IFS='=' read -r key val || [ -n "$key" ]; do
-        key="$(echo "$key" | tr -d '[:space:]')"
+        key="${key//[[:space:]]/}"
         [[ -z "$key" || "$key" == \#* ]] && continue
         val="${val%%#*}"
-        val="$(echo "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'\''\(]//' -e 's/["'\''\)]$//')"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case "$val" in
+        \"*\" | \'*\' | \(*\))
+            val="${val:1:${#val}-2}"
+            ;;
+        esac
 
         case "$key" in
         repo_width)       CONFIG_REPO_WIDTH="$val" ;;
@@ -663,18 +669,20 @@ sync_repos() {
 }
 
 read_dirty_state() {
-    local state_dir="$1"
+    local state_dir="$1" val=""
     if [ -n "$state_dir" ] && [ -f "$state_dir/dirty" ]; then
-        cat "$state_dir/dirty"
+        IFS= read -r val <"$state_dir/dirty" || true
+        echo "${val:-false}"
     else
         echo "false"
     fi
 }
 
 read_diff_mode() {
-    local state_dir="$1"
+    local state_dir="$1" val=""
     if [ -n "$state_dir" ] && [ -f "$state_dir/diff_mode" ]; then
-        cat "$state_dir/diff_mode"
+        IFS= read -r val <"$state_dir/diff_mode" || true
+        echo "${val:-stat}"
     else
         echo "stat"
     fi
@@ -769,24 +777,27 @@ preview_repo_status() {
     echo -e "${DIM}$rule${NC}"
 
     echo -e "${BOLD}${YELLOW}󰊢 Git Status:${NC}"
-    git -c color.status=always --no-optional-locks -C "$repo_dir" status -sb 2>&1 || true
-    echo
+    local status_out
+    status_out="$(git -c color.status=always -c gc.auto=0 --no-optional-locks -C "$repo_dir" status -sb 2>&1 || true)"
+    printf '%s\n\n' "$status_out"
 
-    local unpushed_count
-    unpushed_count="$(git -c gc.auto=0 --no-optional-locks -C "$repo_dir" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)"
-    if ((unpushed_count > 0)); then
-        echo -e "${DIM}$rule${NC}"
-        echo -e "${BOLD}${CYAN} Unpushed Commits (${unpushed_count}):${NC}"
-        git -c color.ui=always --no-optional-locks -C "$repo_dir" log -n 5 --graph --pretty=format:'%C(yellow)%h%Creset %C(cyan)%cr%Creset %s' '@{u}..HEAD' 2>&1 || true
-        echo
-        if ((unpushed_count > 5)); then
-            echo -e "${DIM}... and $((unpushed_count - 5)) more unpushed commits${NC}\n"
+    if [[ "$status_out" == *"ahead "* ]]; then
+        local unpushed_count
+        unpushed_count="$(git -c gc.auto=0 --no-optional-locks -C "$repo_dir" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)"
+        if ((unpushed_count > 0)); then
+            echo -e "${DIM}$rule${NC}"
+            echo -e "${BOLD}${CYAN} Unpushed Commits (${unpushed_count}):${NC}"
+            git -c color.ui=always -c gc.auto=0 --no-optional-locks -C "$repo_dir" log -n 5 --graph --pretty=format:'%C(yellow)%h%Creset %C(cyan)%cr%Creset %s' '@{u}..HEAD' 2>&1 || true
+            echo
+            if ((unpushed_count > 5)); then
+                echo -e "${DIM}... and $((unpushed_count - 5)) more unpushed commits${NC}\n"
+            fi
         fi
     fi
 
     echo -e "${DIM}$rule${NC}"
     echo -e "${BOLD}${PURPLE}󰜘 Recent Commits:${NC}"
-    git -c color.ui=always --no-optional-locks -C "$repo_dir" log -n 5 --graph --pretty=format:'%C(yellow)%h%Creset %C(cyan)%cr%Creset %s %C(green)(%an)%Creset' 2>&1 || true
+    git -c color.ui=always -c gc.auto=0 --no-optional-locks -C "$repo_dir" log -n 5 --graph --pretty=format:'%C(yellow)%h%Creset %C(cyan)%cr%Creset %s %C(green)(%an)%Creset' 2>&1 || true
     echo
 }
 
@@ -799,9 +810,9 @@ preview_repo_diff() {
     local stat_width=$((width > 10 ? width - 4 : 50))
 
     local diff_stat
-    diff_stat="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --stat="$stat_width" 2>&1 || true)"
+    diff_stat="$(git -c color.ui=always -c gc.auto=0 --no-optional-locks -C "$repo_dir" diff --no-ext-diff --stat="$stat_width" 2>&1 || true)"
     local cached_stat
-    cached_stat="$(git -c color.ui=always --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --stat="$stat_width" 2>&1 || true)"
+    cached_stat="$(git -c color.ui=always -c gc.auto=0 --no-optional-locks -C "$repo_dir" diff --no-ext-diff --cached --stat="$stat_width" 2>&1 || true)"
     local untracked
     untracked="$(git -c gc.auto=0 --no-optional-locks -C "$repo_dir" ls-files --others --exclude-standard 2>/dev/null || true)"
 
@@ -919,7 +930,10 @@ open_in_browser() {
 }
 
 main() {
-    load_config
+    case "${1:-}" in
+    --preview-label-helper | --info-helper | --header-nth-helper) ;;
+    *) load_config ;;
+    esac
 
     local target_dir=""
     local dirty_only="${CONFIG_DIRTY_ONLY:-false}"
@@ -1231,7 +1245,7 @@ main() {
     local bind_fetch="ctrl-u:${reload_cmd}($reload_fetch)"
 
     if [ "$has_fzf_077" = true ]; then
-        local footer_text="󰌑 view · ^t sess · ^d dirty · ^e edit · ^g web · ^o sh"$'\n'"^r scan · ^s sync · ^u fetch · ^v pane · ^f diff · ^x/^z hide"
+        local footer_text="󰌑 ${CONFIG_ICON_VIEW} view · ^t ${CONFIG_ICON_SESSION} sess · ^d ${CONFIG_ICON_DIRTY} dirty · ^e ${CONFIG_ICON_EDIT} edit · ^g ${CONFIG_ICON_WEB} web · ^o ${CONFIG_ICON_SHELL} sh"$'\n'"^r ${CONFIG_ICON_REFRESH} scan · ^s ${CONFIG_ICON_SYNC} sync · ^u ${CONFIG_ICON_UPSTREAM} fetch · ^v  pane · ^f  diff · ^x 󰈉 hide · ^z 󰕌 undo"
         local restore_list_label="bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
         bind_dirty="${bind_dirty}+${restore_list_label}"
         bind_refresh="ctrl-r:change-list-label( ${CONFIG_ICON_REFRESH} Refreshing... )+${reload_cmd}($reload_scan)+${restore_list_label}"
@@ -1257,7 +1271,7 @@ main() {
             "--preview2=$q_script --preview-diff {${path_field}}"
             "--preview2-window=${preview2_pct}%:wrap:border-rounded"
             "--preview2-label= ${CONFIG_ICON_DIRTY} Changes "
-            "--bind=focus:bg-transform-preview-label($q_script --preview-label-helper status {${path_field}})"
+            "--bind=focus:bg-transform-preview-label(p={${path_field}}; [ -n \"\$p\" ] && printf \" 󰊢 %s · Status \\n\" \"\${p##*/}\" || printf \" 󰊢 Status \\n\")"
             "--bind=ctrl-v:toggle-preview2"
             "--bind=ctrl-f:transform($q_script --toggle-diff-helper $q_state $path_field)"
             "--bind=ctrl-x:exclude"
