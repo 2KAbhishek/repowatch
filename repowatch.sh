@@ -1245,7 +1245,7 @@ main() {
     local bind_fetch="ctrl-u:${reload_cmd}($reload_fetch)"
 
     if [ "$has_fzf_077" = true ]; then
-        local footer_text="󰌑 ${CONFIG_ICON_VIEW} view · ^t ${CONFIG_ICON_SESSION} sess · ^d ${CONFIG_ICON_DIRTY} dirty · ^e ${CONFIG_ICON_EDIT} edit · ^g ${CONFIG_ICON_WEB} web · ^o ${CONFIG_ICON_SHELL} sh"$'\n'"^r ${CONFIG_ICON_REFRESH} scan · ^s ${CONFIG_ICON_SYNC} sync · ^u ${CONFIG_ICON_UPSTREAM} fetch · ^v  pane · ^f  diff · ^x 󰈉 hide · ^z 󰕌 undo"
+        local footer_text="󰌑 ${CONFIG_ICON_VIEW} view  · ^t ${CONFIG_ICON_SESSION} sess · ^d ${CONFIG_ICON_DIRTY} dirty · ^e ${CONFIG_ICON_EDIT} edit · ^g ${CONFIG_ICON_WEB} web  · ^o ${CONFIG_ICON_SHELL} sh   · Esc 󰗼 quit"$'\n'"^r ${CONFIG_ICON_REFRESH} scan · ^s ${CONFIG_ICON_SYNC} sync · ^u ${CONFIG_ICON_UPSTREAM} fetch · ^v  pane · ^f  diff · ^x 󰈉 hide · ^z 󰕌 undo"
         local restore_list_label="bg-transform-list-label($q_script --list-label-helper $q_base $q_state)"
         bind_dirty="${bind_dirty}+${restore_list_label}"
         bind_refresh="ctrl-r:change-list-label( ${CONFIG_ICON_REFRESH} Refreshing... )+${reload_cmd}($reload_scan)+${restore_list_label}"
