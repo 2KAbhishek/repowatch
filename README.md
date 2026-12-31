@@ -49,7 +49,7 @@
 
 - `git`
 - `lazygit`
-- `fzf`
+- `fzf` (`0.77+` recommended to unlock dual previews, diff toggle, exclude/restore, and all newer UI features; older versions fall back cleanly)
 
 ### 💻 Installation
 
@@ -96,18 +96,23 @@ repowatch -s
 
 ### ⌨️ Keybindings
 
-| Key                  | Action                                                                 |
-| :------------------- | :--------------------------------------------------------------------- |
-| `<Enter>`            | **View**: Open repository in `view_tool` (default: `lazygit`, `tig`)   |
-| `<Ctrl-T>`           | **Session**: Open repository in `session_tool` ([`tea`][1] / `tmux`)   |
-| `<Ctrl-D>`           | **Dirty**: Toggle filter for dirty repositories                        |
-| `<Ctrl-E>`           | **Edit**: Open repository in `edit_tool` (`$EDITOR` / `nvim` / `vim`)  |
-| `<Ctrl-G>`           | **Web**: Open repository remote URL in browser                         |
-| `<Ctrl-O>`           | **Terminal**: Open interactive subshell in repository                  |
-| `<Ctrl-R>`           | **Refresh**: Fast local rescan of repository statuses                  |
-| `<Ctrl-S>`           | **Sync**: Pull upstream changes & push commits across all repositories |
-| `<Ctrl-U>`           | **Upstream**: Fetch remote tracking branches across all repositories   |
-| `<Esc>` / `<Ctrl-C>` | **Quit**: Exit `repowatch`                                             |
+| Key                  | Action                                                                      |
+| :------------------- | :-------------------------------------------------------------------------- |
+| `<Enter>`            | **View**: Open repository in `view_tool` (default: `lazygit`, `tig`)        |
+| `<Ctrl-T>`           | **Session**: Open repository in `session_tool` ([`tea`][1] / `tmux`)        |
+| `<Ctrl-D>`           | **Dirty**: Toggle filter for dirty repositories (preserves search query)    |
+| `<Ctrl-E>`           | **Edit**: Open repository in `edit_tool` (`$EDITOR` / `nvim` / `vim`)       |
+| `<Ctrl-G>`           | **Web**: Open repository remote URL in browser                              |
+| `<Ctrl-O>`           | **Terminal**: Open interactive subshell in repository                       |
+| `<Ctrl-R>`           | **Refresh**: Fast local rescan of repository statuses                       |
+| `<Ctrl-S>`           | **Sync**: Pull upstream changes & push commits across all repositories      |
+| `<Ctrl-U>`           | **Upstream**: Fetch remote tracking branches across all repositories        |
+| `<Ctrl-V>`           | **Diff Pane**: Toggle secondary diff preview (`fzf 0.77+`)                  |
+| `<Ctrl-F>`           | **Full Diff**: Toggle diff stats / full diff (`delta` or `git diff`, `0.77+`) |
+| `<Ctrl-X>`           | **Exclude**: Temporarily hide selected repository (`fzf 0.77+`)             |
+| `<Ctrl-Z>`           | **Restore**: Restore hidden repositories (`fzf 0.77+`)                      |
+| `<Click Header>`     | **Column Scope**: Click a column header to scope search; click again to reset (`fzf 0.77+`) |
+| `<Esc>` / `<Ctrl-C>` | **Quit**: Exit `repowatch`                                                  |
 
 ### ⚙️ Configuration
 
@@ -135,6 +140,8 @@ parallel_jobs = 16
 dirty_only = false
 recursive = false
 preview_percent = 50
+preview2_percent = 45 # Secondary diff preview share (fzf 0.77+)
+refresh_interval = 30 # Auto-refresh interval in seconds when idle >= 10s (0 disables, fzf 0.77+)
 
 # Tools
 view_tool = lazygit   # lazygit, tig, gitui, or any git viewer
